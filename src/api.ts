@@ -363,6 +363,42 @@ export class BackdropClient {
 
 
 
+  /**
+   * Download map pack ZIP (binary). Optional atlas_page filter.
+   */
+  async downloadMapPack(worldSlug: string, atlasPage?: string): Promise<ArrayBuffer> {
+    const key = this.getApiKey().trim();
+    if (!key) throw new BackdropApiError("API key is not set.", 401);
+    const base = this.base();
+    if (!base || !/^https?:\/\//i.test(base)) {
+      throw new BackdropApiError("API base URL is not set or invalid.", 400);
+    }
+    let path = `/api/v1/obsidian/worlds/${encodeURIComponent(worldSlug)}/map-pack`;
+    if (atlasPage) path += `?atlas_page=${encodeURIComponent(atlasPage)}`;
+    const res = await requestUrl({
+      url: `${base}${path}`,
+      method: "GET",
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/zip" },
+      throw: false,
+    });
+    if (res.status < 200 || res.status >= 300) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const raw: unknown = res.json;
+        if (isPlainObject(raw)) {
+          msg =
+            (typeof raw.error === "string" && raw.error) ||
+            (typeof raw.message === "string" && raw.message) ||
+            msg;
+        }
+      } catch {
+        /* ignore */
+      }
+      throw new BackdropApiError(msg, res.status);
+    }
+    return res.arrayBuffer;
+  }
+
   async uploadAsset(
 
     worldSlug: string,

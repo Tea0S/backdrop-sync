@@ -28,8 +28,8 @@ import {
   createWikiStub,
   defaultCategorySlug,
   getSyncBadgeState,
+  adoptSettledVaultRewrite,
   healSpuriousConflicts,
-  listWorldCategoryOptions,
   pullAll,
   pullCurrentNote,
   syncBadgeLabel,
@@ -40,6 +40,7 @@ import {
   spoilerMarkdown,
   timelineEmbedStub,
 } from "./src/markdown";
+import { registerArticleBannerProcessor } from "./src/articleBanner";
 import {
   ArticlePropertiesModal,
   ConflictListModal,
@@ -58,8 +59,21 @@ import {
   syncedWorldLabel,
 } from "./src/syncSelection";
 import { WikiSlugIndex, scanWikiSlugIndex } from "./src/wikiLinks";
-import { contentMatchesStoredHash, hashNoteForSync } from "./src/syncState";
+import { contentMatchesStoredHash, hashNoteBodyForSync, hashNoteForSync } from "./src/syncState";
 import { migratePlaintextToKeychain, readKeychainSecret } from "./src/secrets";
+import { openCreateNoteModal, type CreateNoteKind } from "./src/createNoteModal";
+import {
+  BACKDROP_MAP_VIEW_TYPE,
+  BackdropMapView,
+  openBackdropMapView,
+  openMapGuideAsView,
+  worldSlugFromMapGuidePath,
+} from "./src/mapView";
+import {
+  downloadMapForWorld,
+  openMapSimple,
+  resolveMapWorldSlug,
+} from "./src/mapUi";
 
 export default class BackdropPlugin extends Plugin {
   settings: BackdropSettings = DEFAULT_SETTINGS;
@@ -67,6 +81,7 @@ export default class BackdropPlugin extends Plugin {
   /** In-memory slug → note path/title per world (for BackDrop ↔ Obsidian link rewrite). */
   slugIndex: WikiSlugIndex = new WikiSlugIndex();
   private slugSyncTimers = new Map<string, number>();
+  private settleSaveTimer: number | null = null;
   private indexRefreshTimer: number | null = null;
   private badgeRefreshTimer: number | null = null;
   private headerActionEls: HTMLElement[] = [];
@@ -82,9 +97,14 @@ export default class BackdropPlugin extends Plugin {
     );
 
     this.addSettingTab(new BackdropSettingTab(this.app, this));
+    this.registerView(BACKDROP_MAP_VIEW_TYPE, (leaf) => new BackdropMapView(leaf, this));
     registerMarkdownProcessors(this);
-    // CM6 Live Preview: hide `{align=…}` + float images (see src/markdown.ts bd-lp-align-v4).
+    registerArticleBannerProcessor(this);
+    // CM6 Live Preview: hide `{align=…}` + side-align figures (see src/markdown.ts bd-lp-align-v5).
     this.registerEditorExtension(alignedImageLivePreviewExtension());
+    this.registerMarkdownCodeBlockProcessor("backdrop-map", (source, el, _ctx) => {
+      void this.renderBackdropMapBlock(source, el);
+    });
 
     this.app.workspace.onLayoutReady(() => {
       void this.refreshSlugIndex();
@@ -153,8 +173,14 @@ export default class BackdropPlugin extends Plugin {
       })
     );
     this.registerEvent(
-      this.app.workspace.on("file-open", () => {
+      this.app.workspace.on("file-open", (file) => {
         this.refreshBackdropChrome();
+        if (!(file instanceof TFile)) return;
+        if (!worldSlugFromMapGuidePath(file.path, this.settings.vaultRoot)) return;
+        const leaf = this.app.workspace.getMostRecentLeaf();
+        window.setTimeout(() => {
+          void openMapGuideAsView(this, file.path, leaf);
+        }, 0);
       })
     );
     this.app.workspace.onLayoutReady(() => this.refreshBackdropChrome());
@@ -168,7 +194,7 @@ export default class BackdropPlugin extends Plugin {
         if (prev) window.clearTimeout(prev);
         const timer = window.setTimeout(() => {
           this.slugSyncTimers.delete(file.path);
-          void this.syncSlugFromTitle(file);
+          void this.onVaultFileTouched(file);
         }, 400);
         this.slugSyncTimers.set(file.path, timer);
         this.scheduleSlugIndexRefresh();
@@ -208,6 +234,35 @@ export default class BackdropPlugin extends Plugin {
       callback: async () => {
         await this.runPull();
       },
+    });
+
+    this.addCommand({
+      id: "backdrop-open-map",
+      name: "Open map",
+      callback: () => {
+        void openMapSimple(this);
+      },
+    });
+
+    this.addCommand({
+      id: "backdrop-refresh-map",
+      name: "Refresh map from BackDrop",
+      callback: () => {
+        void openMapSimple(this, { forceDownload: true, forcePick: true });
+      },
+    });
+
+    // Keep old command ids as aliases so muscle memory / hotkeys still work.
+    this.addCommand({
+      id: "backdrop-download-map-pack",
+      name: "Download map pack (refresh)",
+      callback: () => {
+        void openMapSimple(this, { forceDownload: true, forcePick: true });
+      },
+    });
+
+    this.addRibbonIcon("map", "Open BackDrop map", () => {
+      void openMapSimple(this);
     });
 
     this.addCommand({
@@ -379,6 +434,7 @@ export default class BackdropPlugin extends Plugin {
     this.clearHeaderActions();
     if (this.indexRefreshTimer != null) window.clearTimeout(this.indexRefreshTimer);
     if (this.badgeRefreshTimer != null) window.clearTimeout(this.badgeRefreshTimer);
+    if (this.settleSaveTimer != null) window.clearTimeout(this.settleSaveTimer);
   }
 
   async loadSettings() {
@@ -389,6 +445,7 @@ export default class BackdropPlugin extends Plugin {
         : {};
     this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
     if (!this.settings.contentHashes) this.settings.contentHashes = {};
+    if (!this.settings.contentBodyHashes) this.settings.contentBodyHashes = {};
     if (!this.settings.worldCatalogs) this.settings.worldCatalogs = {};
     if (!Array.isArray(this.settings.conflictPaths)) this.settings.conflictPaths = [];
     if (!Array.isArray(this.settings.syncWorlds)) this.settings.syncWorlds = [];
@@ -714,6 +771,50 @@ export default class BackdropPlugin extends Plugin {
     new WikilinkSuggestModal(this.app, this.slugIndex, world || null, editor, selected).open();
   }
 
+  /** Used by the map view empty-state button. */
+  async downloadAndOpenMap(worldSlug?: string) {
+    const slug = worldSlug || resolveMapWorldSlug(this);
+    if (!slug) {
+      await openMapSimple(this, { forcePick: true, forceDownload: true });
+      return;
+    }
+    try {
+      await downloadMapForWorld(this, slug);
+      await openBackdropMapView(this, slug);
+    } catch (e) {
+      noticeError(e);
+    }
+  }
+
+  async renderBackdropMapBlock(source: string, el: HTMLElement) {
+    const lines = String(source || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let world = "";
+    let atlas = "";
+    for (const line of lines) {
+      const m = line.match(/^(world|atlas)\s*:\s*(.+)$/i);
+      if (!m) continue;
+      if (m[1].toLowerCase() === "world") world = m[2].trim();
+      else atlas = m[2].trim();
+    }
+    if (!world) {
+      world =
+        this.settings.lastWorldSlug ||
+        listSyncedWorlds(this.settings)[0]?.slug ||
+        parseWorldSlugs(this.settings.worldSlugs)[0] ||
+        "";
+    }
+    if (!world) {
+      el.createEl("p", { text: "backdrop-map: set world: <slug>", cls: "bd-map-empty" });
+      return;
+    }
+    const { renderMapIntoEl } = await import("./src/mapView");
+    const cleanup = await renderMapIntoEl(this, el, world, atlas || undefined);
+    this.register(() => cleanup());
+  }
+
   async runPull() {
     try {
       await pullAll(
@@ -864,108 +965,74 @@ export default class BackdropPlugin extends Plugin {
    * Open the New wiki article modal (command + ribbon).
    */
   openNewWikiArticle() {
-    const worldField = worldPromptField(this.settings, "wiki", this.app.workspace.getActiveFile());
-    const initialWorld = String(worldField.value || "").trim();
-    const initialCats = listWorldCategoryOptions(this.app, this.settings, initialWorld);
-    new PromptModal(
-      this.app,
-      "New wiki article",
-      [
-        worldField,
-        { key: "title", label: "Title", value: "" },
-        {
-          key: "slug",
-          label: "Article slug",
-          value: "",
-          autoSlugFrom: "title",
-          placeholder: "auto from title",
-        },
-        {
-          key: "category",
-          label: "Category",
-          value: defaultCategorySlug(initialCats),
-          kind: "combobox",
-          optionsDependsOn: "world",
-          getOptions: (values) => {
-            const world = String(values.world || "").trim();
-            return listWorldCategoryOptions(this.app, this.settings, world).map((c) => ({
-              value: c.slug,
-              label: c.name !== c.slug ? `${c.name} (${c.slug})` : c.name,
-            }));
-          },
-          customOptionLabel: "Type new…",
-          customPlaceholder: "New category slug or name",
-          emptyHint: "No categories yet — type a new one, or Pull to load from BackDrop.",
-          required: true,
-        },
-      ],
-      async (values) => {
-        const title = String(values.title || "").trim();
-        if (!title) {
-          new Notice("BackDrop: title is required.");
-          return;
-        }
-        const world = String(values.world || "").trim();
-        if (!world) {
-          new Notice("BackDrop: enable a world in Settings → BackDrop.");
-          return;
-        }
-        const category = String(values.category || "").trim();
-        if (!category) {
-          new Notice("BackDrop: category is required.");
-          return;
-        }
-        const articleSlug = String(values.slug || "").trim();
-        const file = await createWikiStub(
-          this.app,
-          this.settings,
-          world,
-          title,
-          category,
-          articleSlug
-        );
-        const slug = articleSlug ? slugify(articleSlug) : slugify(title);
-        this.settings.lastWorldSlug = world;
-        await this.saveSettings();
-        this.slugIndex.setEntry({
-          slug,
-          world,
-          path: file.path,
-          linkText: file.basename,
-          title,
-        });
-        await this.app.workspace.getLeaf(true).openFile(file);
-        new Notice(`Created ${file.path} (slug: ${slug})`);
-      }
-    ).open();
+    void this.openCreateNote("wiki");
   }
 
   openNewTimelineEvent() {
-    new PromptModal(
+    void this.openCreateNote("timeline");
+  }
+
+  private async openCreateNote(kind: CreateNoteKind): Promise<void> {
+    const result = await openCreateNoteModal({
+      app: this.app,
+      settings: this.settings,
+      initialKind: kind,
+      activeFile: this.app.workspace.getActiveFile(),
+    });
+    if (!result) return;
+    if (result.kind === "timeline") {
+      const file = await createTimelineStub(this.app, this.settings, result.world, result.title);
+      this.settings.lastWorldSlug = result.world;
+      await this.saveSettings();
+      await this.app.workspace.getLeaf(true).openFile(file);
+      new Notice(`Created ${file.path}`);
+      return;
+    }
+    const file = await createWikiStub(
       this.app,
-      "New timeline event",
-      [
-        worldPromptField(this.settings, "timeline", this.app.workspace.getActiveFile()),
-        { key: "title", label: "Title", value: "" },
-      ],
-      async (values) => {
-        const title = String(values.title || "").trim();
-        if (!title) {
-          new Notice("BackDrop: title is required.");
-          return;
-        }
-        const world = String(values.world || "").trim();
-        if (!world) {
-          new Notice("BackDrop: enable a world in Settings → BackDrop.");
-          return;
-        }
-        const file = await createTimelineStub(this.app, this.settings, world, title);
-        this.settings.lastWorldSlug = world;
-        await this.saveSettings();
-        await this.app.workspace.getLeaf(true).openFile(file);
-        new Notice(`Created ${file.path}`);
-      }
-    ).open();
+      this.settings,
+      result.world,
+      result.title,
+      result.category,
+      result.slug
+    );
+    const slug = result.slug ? slugify(result.slug) : slugify(result.title);
+    this.settings.lastWorldSlug = result.world;
+    await this.saveSettings();
+    this.slugIndex.setEntry({
+      slug,
+      world: result.world,
+      path: file.path,
+      linkText: file.basename,
+      title: result.title,
+    });
+    await this.app.workspace.getLeaf(true).openFile(file);
+    new Notice(`Created ${file.path} (slug: ${slug})`);
+  }
+
+  /**
+   * After a save, Obsidian may rewrite properties. If the body did not change,
+   * keep that rewrite from looking like a local edit.
+   */
+  private async onVaultFileTouched(file: TFile): Promise<void> {
+    let content = "";
+    try {
+      content = await this.app.vault.read(file);
+    } catch {
+      return;
+    }
+    if (adoptSettledVaultRewrite(this.settings, file.path, content)) {
+      this.scheduleSettleSave();
+    }
+    await this.syncSlugFromTitle(file);
+  }
+
+  private scheduleSettleSave(): void {
+    if (this.settleSaveTimer != null) window.clearTimeout(this.settleSaveTimer);
+    this.settleSaveTimer = window.setTimeout(() => {
+      this.settleSaveTimer = null;
+      void this.saveSettings();
+    }, 1500);
   }
 
   /**
@@ -1001,6 +1068,8 @@ export default class BackdropPlugin extends Plugin {
     // by rewriting the slug after the user has local edits.
     if (wasClean) {
       this.settings.contentHashes[path] = hashNoteForSync(next);
+      if (!this.settings.contentBodyHashes) this.settings.contentBodyHashes = {};
+      this.settings.contentBodyHashes[path] = hashNoteBodyForSync(next);
       await this.saveSettings();
     }
     await this.app.vault.modify(file, next);

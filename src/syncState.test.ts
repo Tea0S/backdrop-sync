@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildNoteFile } from "./frontmatter";
 import {
+  bodyMatchesStoredHash,
   contentMatchesStoredHash,
   decidePullAction,
+  hashNoteBodyForSync,
   hashNoteForSync,
+  localUnchangedSinceSync,
   noteFingerprint,
   notesSemanticallyEqual,
   remoteIsNewer,
@@ -67,6 +70,7 @@ test("clean local + remote newer → overwrite", () => {
   const d = decidePullAction({
     localContent: local,
     storedHash: hashNoteForSync(local),
+    storedBodyHash: hashNoteBodyForSync(local),
     localSyncedAt: "2026-08-14T04:00:00.000Z",
     remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
     remoteContent: remote,
@@ -79,6 +83,7 @@ test("clean local + remote not newer + same content → skip-unchanged", () => {
   const d = decidePullAction({
     localContent: local,
     storedHash: hashNoteForSync(local),
+    storedBodyHash: hashNoteBodyForSync(local),
     localSyncedAt: "2026-08-14T04:00:00.000Z",
     remoteUpdatedAt: "2026-08-10T01:00:00.000Z",
     remoteContent: local,
@@ -95,6 +100,7 @@ test("mtime-style false dirty: hash matches, same content, even if remote stamp 
   const d = decidePullAction({
     localContent: local,
     storedHash: hashNoteForSync(local),
+    storedBodyHash: hashNoteBodyForSync(local),
     localSyncedAt: "2026-08-14T04:00:00.000Z",
     remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
     remoteContent: remote,
@@ -108,6 +114,7 @@ test("local body edit + remote unchanged → skip-dirty, not conflict", () => {
   const d = decidePullAction({
     localContent: local,
     storedHash: hashNoteForSync(base),
+    storedBodyHash: hashNoteBodyForSync(base),
     localSyncedAt: "2026-08-14T04:00:00.000Z",
     remoteUpdatedAt: "2026-08-10T01:00:00.000Z",
     remoteContent: base,
@@ -115,18 +122,19 @@ test("local body edit + remote unchanged → skip-dirty, not conflict", () => {
   assert.equal(d.action, "skip-dirty");
 });
 
-test("local body edit + remote newer + different content → conflict", () => {
+test("local body edit + remote newer + different content → overwrite (prefer remote)", () => {
   const base = wikiNote();
   const local = wikiNote({}, "My local draft\n");
   const remote = wikiNote({ backdrop_updated_at: "2026-08-16T01:00:00.000Z" }, "Server edit\n");
   const d = decidePullAction({
     localContent: local,
     storedHash: hashNoteForSync(base),
+    storedBodyHash: hashNoteBodyForSync(base),
     localSyncedAt: "2026-08-14T04:00:00.000Z",
     remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
     remoteContent: remote,
   });
-  assert.equal(d.action, "conflict");
+  assert.equal(d.action, "overwrite");
 });
 
 test("stale/missing hash but local equals remote → not a conflict", () => {
@@ -141,6 +149,58 @@ test("stale/missing hash but local equals remote → not a conflict", () => {
   assert.equal(d.action, "stamp");
 });
 
+test("stale hash but file not saved after sync → overwrite, not conflict", () => {
+  const local = wikiNote({}, "Old body\n");
+  const remote = wikiNote({ backdrop_updated_at: "2026-08-16T01:00:00.000Z" }, "Server edit\n");
+  const synced = Date.parse("2026-08-14T04:00:00.000Z");
+  const d = decidePullAction({
+    localContent: local,
+    storedHash: "deadbeef",
+    localSyncedAt: "2026-08-14T04:00:00.000Z",
+    remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
+    remoteContent: remote,
+    localMtimeMs: synced + 4000,
+  });
+  assert.equal(d.action, "overwrite");
+  assert.equal(localUnchangedSinceSync(synced + 4000, "2026-08-14T04:00:00.000Z"), true);
+});
+
+test("stale hash + FM rewrite but body baseline matches → overwrite when remote newer", () => {
+  const base = wikiNote();
+  const local = wikiNote({ title: "Hello (Obsidian rewrite)" }, "Hello world.\n");
+  const remote = wikiNote({ backdrop_updated_at: "2026-08-16T01:00:00.000Z" }, "Server edit\n");
+  const synced = Date.parse("2026-08-14T04:00:00.000Z");
+  const d = decidePullAction({
+    localContent: local,
+    storedHash: "deadbeef",
+    storedBodyHash: hashNoteBodyForSync(base),
+    localSyncedAt: "2026-08-14T04:00:00.000Z",
+    remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
+    remoteContent: remote,
+    localMtimeMs: synced + 60 * 60 * 1000,
+  });
+  assert.equal(d.action, "overwrite");
+  assert.equal(bodyMatchesStoredHash(local, hashNoteBodyForSync(base)), true);
+});
+
+test("bodies equal with FM drift → stamp, not conflict", () => {
+  const local = wikiNote({ title: "Hello Local Title" }, "Same body\n");
+  const remote = wikiNote(
+    { title: "Hello Remote Title", backdrop_updated_at: "2026-08-16T01:00:00.000Z" },
+    "Same body\n"
+  );
+  const d = decidePullAction({
+    localContent: local,
+    storedHash: "stale",
+    storedBodyHash: "also-stale",
+    localSyncedAt: "2026-08-14T04:00:00.000Z",
+    remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
+    remoteContent: remote,
+    localMtimeMs: Date.parse("2026-08-14T04:00:00.000Z") + 60 * 60 * 1000,
+  });
+  assert.equal(d.action, "stamp");
+});
+
 test("CRLF local with matching hash is treated as clean overwrite when remote body differs", () => {
   const localLf = wikiNote();
   const localCrlf = localLf.replace(/\n/g, "\r\n");
@@ -148,6 +208,7 @@ test("CRLF local with matching hash is treated as clean overwrite when remote bo
   const d = decidePullAction({
     localContent: localCrlf,
     storedHash: hashNoteForSync(localLf),
+    storedBodyHash: hashNoteBodyForSync(localLf),
     localSyncedAt: "2026-08-14T04:00:00.000Z",
     remoteUpdatedAt: "2026-08-16T01:00:00.000Z",
     remoteContent: remote,

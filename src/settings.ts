@@ -21,7 +21,10 @@ export class BackdropSettingTab extends PluginSettingTab {
   private worlds: ObsidianWorldSummary[] | null = null;
   private worldsLoading = false;
   private worldsError = "";
-  private checklistState: Record<string, { syncWiki: boolean; syncTimeline: boolean }> = {};
+  private checklistState: Record<
+    string,
+    { syncWiki: boolean; syncTimeline: boolean; syncMap: boolean }
+  > = {};
 
   constructor(app: App, plugin: BackdropPlugin) {
     super(app, plugin);
@@ -65,9 +68,9 @@ export class BackdropSettingTab extends PluginSettingTab {
           {
             name: "Select worlds",
             desc: this.plugin.settings.syncWorldsConfigured
-              ? "Pull and New wiki/timeline use the worlds and facets enabled below."
-              : "Refresh loads editable worlds (wiki + timeline on by default). Toggle any option to lock an explicit list for pull.",
-            aliases: ["wiki", "timeline", "checklist", "worlds"],
+              ? "Pull uses the worlds and facets enabled below. Map downloads into the vault file tree (world/map/)."
+              : "Refresh loads editable worlds (wiki + timeline on by default; Map is opt-in). Toggle any option to lock an explicit list for pull.",
+            aliases: ["wiki", "timeline", "map", "checklist", "worlds"],
             render: (setting) => {
               this.renderWorldsSection(setting);
             },
@@ -83,7 +86,39 @@ export class BackdropSettingTab extends PluginSettingTab {
           key: "pullOnStartup",
         },
       },
+      {
+        type: "group",
+        heading: "Offline map",
+        items: [
+          {
+            name: "World map in Obsidian",
+            desc: "Turn on Map for a world above so Pull downloads layers and pins into BackDrop/<world>/map/ (visible in the file tree). Open map still works anytime. Restore a vault backup on the website (World Builder → Access).",
+            aliases: ["map", "leaflet", "pins", "layers", "offline"],
+            render: (setting) => {
+              this.renderMapHelp(setting);
+            },
+          },
+        ],
+      },
     ];
+  }
+
+  private renderMapHelp(setting: Setting): void {
+    setting.controlEl.empty();
+    const host = setting.controlEl.createDiv({ cls: "bd-map-settings-actions" });
+    new ButtonComponent(host)
+      .setButtonText("Open map")
+      .setCta()
+      .onClick(() => {
+        void import("./mapUi").then(({ openMapSimple }) => openMapSimple(this.plugin));
+      });
+    new ButtonComponent(host)
+      .setButtonText("Refresh from BackDrop")
+      .onClick(() => {
+        void import("./mapUi").then(({ openMapSimple }) =>
+          openMapSimple(this.plugin, { forceDownload: true, forcePick: true })
+        );
+      });
   }
 
   private mountApiKeySetting(setting: Setting): void {
@@ -180,6 +215,7 @@ export class BackdropSettingTab extends PluginSettingTab {
     header.createSpan({ text: "World", cls: "bd-world-checklist__col-world" });
     header.createSpan({ text: "Wiki", cls: "bd-world-checklist__col-facet" });
     header.createSpan({ text: "Timeline", cls: "bd-world-checklist__col-facet" });
+    header.createSpan({ text: "Map", cls: "bd-world-checklist__col-facet" });
 
     for (const world of this.worlds) {
       this.renderWorldRow(list, world);
@@ -188,7 +224,11 @@ export class BackdropSettingTab extends PluginSettingTab {
 
   private renderWorldRow(parent: HTMLElement, world: ObsidianWorldSummary): void {
     const state = this.checklistState[world.slug] || selectionForWorld(this.plugin.settings, world);
-    this.checklistState[world.slug] = state;
+    this.checklistState[world.slug] = {
+      syncWiki: state.syncWiki,
+      syncTimeline: state.syncTimeline,
+      syncMap: Boolean(state.syncMap),
+    };
 
     const row = parent.createDiv({ cls: "bd-world-row" });
     const info = row.createDiv({ cls: "bd-world-row__info" });
@@ -222,6 +262,14 @@ export class BackdropSettingTab extends PluginSettingTab {
         await this.persistChecklist();
       }
     );
+
+    this.addFacetToggle(row, "Map", true, Boolean(state.syncMap), async (value) => {
+      this.checklistState[world.slug] = {
+        ...this.checklistState[world.slug],
+        syncMap: value,
+      };
+      await this.persistChecklist();
+    });
   }
 
   private addFacetToggle(

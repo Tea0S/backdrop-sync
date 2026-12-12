@@ -154,52 +154,52 @@ body .markdown-reading-view.bd-has-lore-figures .bd-lore-figure.bd-lore-figure--
 }
 
 /* -------------------------------------------------------------------------- */
-/* Live Preview: float the CM line (closest match to HTML float in lore).     */
-/* Width matches `.backdrop-lore .bd-lore-figure--left|right` (not fit-content) */
-/* so text wrap strength matches Reading / backdrop.quest.                    */
+/* Live Preview: NEVER float `.cm-line`.                                      */
 /*                                                                            */
-/* NEVER set overflow on `.cm-scroller` / `.cm-content` — that is the scroll   */
-/* container for ALL markdown Live Preview notes (broke scrolling in 0.1.4).  */
-/* Float rules below are scoped to `.bd-lore-lp-line--*` only.                 */
+/* CM6 maps mouse Y → doc pos from a linear height map. Floating whole lines  */
+/* pulls following text up visually while the map still reserves that height, */
+/* so click/drag/find land above the pointer (common on synced lore with many */
+/* `{align=left|right}` images).                                              */
+/*                                                                            */
+/* LP keeps width-capped side-aligned figures as in-flow blocks (no wrap      */
+/* beside). Reading view still floats for site parity.                        */
+/*                                                                            */
+/* NEVER set overflow on `.cm-scroller` / `.cm-content` — scroll container for */
+/* ALL markdown LP notes (broke scrolling in 0.1.4).                          */
 /* -------------------------------------------------------------------------- */
 
 .markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--left,
-.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--right {
-  box-sizing: border-box;
-  width: min(50%, 22rem);
-  max-width: min(50%, 22rem);
-}
-
-.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--left {
-  float: left;
-  clear: both;
-  margin: 0.15em 1.1em 0.75em 0;
-}
-
-.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--right {
-  float: right;
-  clear: both;
-  margin: 0.15em 0 0.75em 1.1em;
-}
-
+.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--right,
 .markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--center {
+  box-sizing: border-box;
   float: none;
   clear: both;
   width: 100%;
   max-width: 100%;
+  margin: 0.15em 0 0.75em;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--center {
   text-align: center;
   margin: 1em 0;
 }
 
-/* Figure inside floated LP line: don't double-float; fill the capped line. */
+/* Side-aligned figure inside a normal (non-floated) CM line. */
 .markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--left .bd-lore-figure--left,
 .markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--right .bd-lore-figure--right {
   float: none;
-  clear: none;
+  clear: both;
   display: block;
-  margin: 0;
-  max-width: 100%;
-  width: 100%;
+  max-width: min(50%, 22rem);
+  width: auto;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--left .bd-lore-figure--left {
+  margin: 0.15em 1.1em 0.75em 0;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--right .bd-lore-figure--right {
+  margin: 0.15em 0 0.75em auto;
 }
 
 .markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--left .bd-lore-figure--left img,
@@ -243,13 +243,13 @@ body .markdown-reading-view.bd-has-lore-figures .bd-lore-figure.bd-lore-figure--
   height: auto;
 }
 
-/* Collapse split `{align=…}` lines so they don't leave a blank CM row. */
+/* Collapse split `{align=…}` lines without display:none (keeps CM height map). */
 .markdown-source-view.mod-cm6 .cm-line.bd-lore-lp-line--token-only {
   float: none;
   clear: none;
-  display: none;
-  width: 0;
-  max-width: 0;
+  display: block;
+  width: 100%;
+  max-width: 100%;
   height: 0;
   min-height: 0;
   max-height: 0;
@@ -259,6 +259,8 @@ body .markdown-reading-view.bd-has-lore-figures .bd-lore-figure.bd-lore-figure--
   overflow: hidden;
   line-height: 0;
   font-size: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .markdown-source-view.mod-cm6 .bd-lore-align-hidden,
@@ -376,7 +378,7 @@ body .markdown-reading-view.bd-has-lore-figures .bd-lore-figure.bd-lore-figure--
 .bd-world-checklist__header,
 .bd-world-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 4.5rem 4.5rem;
+  grid-template-columns: minmax(0, 1fr) 4.25rem 4.25rem 4.25rem;
   align-items: center;
   gap: 0.5em;
   padding: 0.45em 0.65em;
@@ -726,6 +728,24 @@ body .markdown-reading-view.bd-has-lore-figures .bd-lore-figure.bd-lore-figure--
   display: none;
 }
 
+/* Wiki / timeline cover banner (from thumbnail_url / header_image_url) */
+.bd-article-banner {
+  display: block;
+  width: 100%;
+  margin: 0 0 1.25rem;
+  border-radius: 0;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.bd-article-banner img {
+  display: block;
+  width: 100%;
+  max-height: min(42vh, 22rem);
+  object-fit: cover;
+  object-position: center;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Sync panel (selective multi-push)                                          */
 /* -------------------------------------------------------------------------- */
@@ -902,4 +922,504 @@ body .markdown-reading-view.bd-has-lore-figures .bd-lore-figure.bd-lore-figure--
   flex: 1;
   font-weight: 550;
   overflow-wrap: anywhere;
+}
+
+.bd-create-modal {
+  width: min(40rem, 92vw);
+}
+
+.bd-create-modal .modal-content {
+  max-height: min(70vh, 40rem);
+  overflow: auto;
+}
+
+.bd-create__heading {
+  margin: 1.1rem 0 0.35rem;
+  font-weight: 600;
+}
+
+.bd-create__field {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.55rem 0;
+}
+
+.bd-create__label {
+  flex: 0 0 7.2rem;
+  color: var(--text-muted);
+}
+
+.bd-create__input {
+  flex: 1;
+  width: 100%;
+}
+
+.bd-create__value {
+  flex: 1;
+  font-weight: 600;
+}
+
+.bd-create__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.5rem;
+  margin: 0.35rem 0 0.6rem;
+}
+
+.bd-choice {
+  text-align: left;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.bd-choice.is-selected {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.bd-choice__title {
+  font-weight: 600;
+}
+
+.bd-choice__desc {
+  color: var(--text-muted);
+  font-size: 0.82em;
+  margin-top: 0.2rem;
+}
+
+.bd-create__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+/* Local map pack viewer — fill the Obsidian leaf (avoid early fitBounds on a tiny box) */
+.workspace-leaf-content[data-type="backdrop-map-view"] {
+  height: 100%;
+  overflow: hidden;
+}
+
+.workspace-leaf-content[data-type="backdrop-map-view"] .view-content.bd-map-view,
+.bd-map-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden;
+}
+
+.bd-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex-shrink: 0;
+  z-index: 5;
+}
+
+.bd-map-toolbar-title {
+  font-weight: 600;
+}
+
+.bd-map-toolbar-hint {
+  color: var(--text-muted);
+  font-size: 0.8em;
+  margin-right: auto;
+}
+
+.bd-map-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+}
+
+.bd-map-toolbar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 14rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.bd-map-toolbar-chip--static {
+  cursor: default;
+  opacity: 0.9;
+}
+
+.bd-map-toolbar-chip-icon,
+.bd-map-toolbar-chip-caret {
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  opacity: 0.75;
+}
+
+.bd-map-floating-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: 11rem;
+  max-width: 18rem;
+  max-height: min(60vh, 22rem);
+  overflow: auto;
+  padding: 0.35rem;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+}
+
+.bd-map-floating-menu-title {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.75em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.bd-map-floating-menu-hint {
+  margin: 0 0.55rem 0.5rem;
+  font-size: 0.75em;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.bd-map-layer-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.4rem 0.55rem;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 0.9em;
+  color: var(--text-normal);
+}
+
+.bd-map-layer-toggle:hover {
+  background: var(--background-modifier-hover);
+}
+
+.bd-map-layer-toggle input {
+  margin-top: 0.15rem;
+}
+
+.bd-map-floating-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0.45rem 0.55rem;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.bd-map-floating-menu-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.bd-map-floating-menu-item.is-active {
+  background: var(--background-modifier-hover);
+  font-weight: 600;
+}
+
+.bd-map-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.bd-map-host {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: #12151c;
+}
+
+.bd-map-host--embed {
+  height: 360px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--background-modifier-border);
+}
+
+.bd-map-embed {
+  margin: 0.75em 0;
+}
+
+.bd-map-embed-open {
+  margin-bottom: 0.5rem;
+}
+
+.bd-map-empty {
+  color: var(--text-muted);
+  padding: 1rem;
+}
+
+.bd-map-lore {
+  position: absolute;
+  /* Clear Leaflet zoom (+/−) at top-left; sit above map controls */
+  top: 0.75rem;
+  left: 3.25rem;
+  z-index: 1200;
+  width: min(22rem, calc(100% - 4rem));
+  max-height: calc(100% - 1.5rem);
+  overflow: auto;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(240, 234, 214, 0.18);
+  background: rgba(18, 21, 28, 0.96);
+  color: #f0ead6;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+
+.bd-map-lore.is-collapsed {
+  display: none;
+}
+
+.bd-map-lore-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.bd-map-lore-kicker {
+  font-size: 0.7em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(240, 234, 214, 0.55);
+}
+
+.bd-map-lore-close {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.75rem;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: 1px solid rgba(240, 234, 214, 0.25);
+  border-radius: 4px;
+  background: rgba(240, 234, 214, 0.08);
+  color: #f0ead6 !important;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bd-map-lore-close:hover {
+  background: rgba(240, 234, 214, 0.18);
+}
+
+.bd-map-lore-media {
+  margin: 0 0 0.65rem;
+}
+
+.bd-map-lore-thumb {
+  display: block;
+  width: 100%;
+  max-height: 10rem;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid rgba(240, 234, 214, 0.22);
+}
+
+.bd-map-lore-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.1em;
+  font-weight: 600;
+  padding-right: 0.25rem;
+}
+
+.bd-map-lore-body {
+  margin: 0;
+  font-size: 0.9em;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.bd-map-lore-body--muted {
+  color: rgba(240, 234, 214, 0.55);
+}
+
+.bd-map-lore-actions {
+  margin-top: 0.85rem;
+}
+
+.bd-map-pin {
+  background: transparent !important;
+  border: none !important;
+}
+
+.bd-map-pin-dot {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.bd-map-pin-img {
+  border-radius: 4px;
+}
+
+.bd-map-view .leaflet-container,
+.bd-map-embed .leaflet-container {
+  width: 100% !important;
+  height: 100% !important;
+  background: #12151c;
+  font: inherit;
+  isolation: isolate;
+}
+
+.bd-map-view .leaflet-control-container .leaflet-top.leaflet-left {
+  /* Keep zoom on the pane, not visually stuck to a letterboxed image */
+  margin-top: 8px;
+  margin-left: 8px;
+}
+
+/*
+ * Match BackDrop web: Leaflet sets img width/height in px from frame bounds —
+ * never override those. Only defeat Obsidian `img { max-width:100%; height:auto }`
+ * and keep each overlay asset’s own aspect inside the frame (object-fit: contain).
+ */
+.bd-map-view .leaflet-container img.leaflet-image-layer,
+.bd-map-view .leaflet-image-layer.bd-map-layer-img,
+.bd-map-embed .leaflet-container img.leaflet-image-layer,
+.bd-map-embed .leaflet-image-layer.bd-map-layer-img {
+  max-width: none !important;
+  max-height: none !important;
+  /* do not set width/height — Leaflet owns pixel size via inline style */
+  object-fit: contain;
+  object-position: center;
+  background: transparent;
+  mix-blend-mode: normal;
+  image-rendering: auto;
+}
+
+.leaflet-tooltip.backdrop-pin-tip {
+  pointer-events: none !important;
+  background: rgba(18, 21, 28, 0.94) !important;
+  color: #f0ead6 !important;
+  border: 0.5px solid rgba(240, 234, 214, 0.22) !important;
+  border-radius: 6px !important;
+  padding: 4px 10px !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+  white-space: normal !important;
+}
+
+.leaflet-tooltip.backdrop-pin-tip.backdrop-pin-tip--rich {
+  box-sizing: border-box !important;
+  padding: 8px 12px !important;
+  width: max-content !important;
+  min-width: min(14rem, 92vw) !important;
+  max-width: min(32rem, 96vw) !important;
+}
+
+.leaflet-tooltip.backdrop-pin-tip.leaflet-tooltip-top::before {
+  border-top-color: rgba(240, 234, 214, 0.22) !important;
+}
+
+.bd-map-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+}
+
+.bd-map-tip-thumb {
+  width: 4.5rem;
+  height: 4.5rem;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid rgba(240, 234, 214, 0.25);
+  flex-shrink: 0;
+}
+
+.bd-map-tip-name {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bd-map-tip-meta {
+  margin-top: 0.2rem;
+  font-size: 10px;
+  color: #5ec4b2;
+}
+
+.bd-map-modal-hint {
+  color: var(--text-muted);
+  font-size: 0.9em;
+  margin: 0 0 0.75rem;
+  line-height: 1.4;
+}
+
+.bd-map-empty-panel {
+  max-width: 28rem;
+  margin: 2rem auto;
+  padding: 1.25rem;
+  text-align: center;
+}
+
+.bd-map-empty-panel h3 {
+  margin: 0 0 0.5rem;
+}
+
+.bd-map-empty-panel p {
+  color: var(--text-muted);
+  margin: 0 0 1rem;
+  line-height: 1.4;
+}
+
+.bd-map-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.backdrop-extra-marker {
+  background: transparent !important;
+  border: none !important;
+}
+
+
+.bd-map-view .leaflet-pane.bdRegions,
+.bd-map-view .leaflet-overlay-pane svg path.bd-map-region-polygon {
+  outline: none;
 }

@@ -13,6 +13,12 @@ const VOLATILE_FM = new Set([
 ]);
 
 /**
+ * Obsidian rewrites frontmatter shortly after we save. A file whose mtime is
+ * still inside this window has not been edited by the user.
+ */
+export const SYNC_WRITE_SETTLE_MS = 20_000;
+
+/**
  * True when remote is meaningfully newer than our last sync stamp.
  * Uses a small skew so equal write times don't look like a dual-edit.
  */
@@ -66,8 +72,39 @@ export function hashNoteForSync(content: string): string {
   return hashContent(noteFingerprint(content));
 }
 
+/** Body only, so a frontmatter rewrite can be told apart from an edit. */
+export function noteBodyFingerprint(content: string): string {
+  const { body } = splitFrontmatter(content);
+  return normalizeNewlines(body)
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\s+$/, "");
+}
+
+export function hashNoteBodyForSync(content: string): string {
+  return hashContent(noteBodyFingerprint(content));
+}
+
+/**
+ * True when the file was not saved again after the sync that wrote `localSyncedAt`.
+ * The settle window covers Obsidian normalizing YAML a few seconds later.
+ */
+export function localUnchangedSinceSync(
+  mtimeMs: number | undefined,
+  localSyncedAt: string,
+  settleMs: number = SYNC_WRITE_SETTLE_MS
+): boolean {
+  if (mtimeMs == null || !Number.isFinite(mtimeMs) || !localSyncedAt) return false;
+  const synced = Date.parse(localSyncedAt);
+  if (Number.isNaN(synced)) return false;
+  return mtimeMs <= synced + settleMs;
+}
+
 export function notesSemanticallyEqual(localContent: string, remoteContent: string): boolean {
   return noteFingerprint(localContent) === noteFingerprint(remoteContent);
+}
+
+export function noteBodiesEqual(localContent: string, remoteContent: string): boolean {
+  return noteBodyFingerprint(localContent) === noteBodyFingerprint(remoteContent);
 }
 
 /**
@@ -82,6 +119,12 @@ export function contentMatchesStoredHash(content: string, stored?: string): bool
   return false;
 }
 
+/** True when the article body still matches the last pull/publish body baseline. */
+export function bodyMatchesStoredHash(content: string, storedBodyHash?: string): boolean {
+  if (!storedBodyHash) return false;
+  return storedBodyHash === hashNoteBodyForSync(content);
+}
+
 export type PullDecision =
   | { action: "overwrite" }
   | { action: "skip-unchanged"; rehash: boolean }
@@ -90,31 +133,49 @@ export type PullDecision =
   | { action: "stamp" };
 
 /**
- * 3-way pull: last-synced hash is the base.
- * - Local == base, remote differs → overwrite (fast-forward)
- * - Local != base, remote unchanged → keep local (not a conflict)
- * - Local != base, remote changed, content != remote → conflict
- * - Local content == remote content → not a conflict (rehash / stamp timestamps)
+ * 3-way pull: last-synced hash is the base. Remote is source of truth when it is newer.
+ *
+ * - Local == remote (semantic) → stamp / skip-unchanged
+ * - Bodies equal (FM-only drift) → same — never a conflict
+ * - Local == base (hash/mtime/body baseline), remote differs → overwrite
+ * - Local edited, remote unchanged → keep local (skip-dirty)
+ * - Local edited, remote newer → overwrite (prefer remote; no conflict UX on pull)
  */
 export function decidePullAction(opts: {
   localContent: string;
   storedHash?: string;
+  /** Body-only hash from last successful pull/publish (persisted). */
+  storedBodyHash?: string;
   localSyncedAt: string;
   remoteUpdatedAt: string;
   remoteContent: string;
+  /** Vault file mtime. When set, a stale hash is not a local edit. */
+  localMtimeMs?: number;
 }): PullDecision {
   const hashClean = contentMatchesStoredHash(opts.localContent, opts.storedHash);
+  const bodyClean = bodyMatchesStoredHash(opts.localContent, opts.storedBodyHash);
+  const settledClean = localUnchangedSinceSync(opts.localMtimeMs, opts.localSyncedAt);
   const same = notesSemanticallyEqual(opts.localContent, opts.remoteContent);
+  const bodiesSame = same || noteBodiesEqual(opts.localContent, opts.remoteContent);
   const remoteChanged = remoteIsNewer(opts.localSyncedAt, opts.remoteUpdatedAt);
 
-  if (same) {
+  // No real content divergence — never conflict.
+  if (same || bodiesSame) {
     if (remoteChanged) return { action: "stamp" };
     const current = hashNoteForSync(opts.localContent);
     return { action: "skip-unchanged", rehash: opts.storedHash !== current };
   }
-  if (hashClean) {
+
+  // Local looks unchanged since last sync (hash, mtime settle, or body baseline).
+  if (hashClean || settledClean || bodyClean) {
     return { action: "overwrite" };
   }
-  if (remoteChanged) return { action: "conflict" };
+
+  // Dual-edit or ambiguous: BackDrop (remote) wins when it is newer.
+  if (remoteChanged) {
+    return { action: "overwrite" };
+  }
+
+  // Local edits only — keep vault draft until the user pushes.
   return { action: "skip-dirty" };
 }

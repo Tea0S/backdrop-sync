@@ -28,7 +28,7 @@ const MD_IMAGE_RE =
  * Same-line image + optional whitespace + `{align=…}` (Live Preview source scan).
  * Marker string kept for install:vault verification.
  */
-const LP_ALIGN_MARKER = "bd-lp-align-v4";
+const LP_ALIGN_MARKER = "bd-lp-align-v5";
 const LP_ALIGN_IMAGE_RE =
   /!\[([^\]]*)\]\(([^)]+)\)[ \t]*\{align=(left|center|right)\}/g;
 /** Wiki/image embed: `![[target]]` or `![[target|size]]` + align. */
@@ -792,6 +792,25 @@ function cmLineForPos(view: EditorView, pos: number): HTMLElement | null {
   }
 }
 
+/** Remeasure CM heights when LP images finish loading (avoids click/selection drift). */
+function armImageMeasure(view: EditorView, img: HTMLImageElement): void {
+  if (img.dataset.bdLpMeasure === "1") return;
+  img.dataset.bdLpMeasure = "1";
+  const kick = () => {
+    try {
+      if (view.dom.isConnected) view.requestMeasure();
+    } catch {
+      /* ignore */
+    }
+  };
+  if (img.complete && (img.naturalHeight > 0 || img.naturalWidth > 0)) {
+    kick();
+    return;
+  }
+  img.addEventListener("load", kick, { once: true });
+  img.addEventListener("error", kick, { once: true });
+}
+
 /**
  * Wrap Obsidian's LP image widget in `figure.bd-lore-figure--*`.
  * Runs after decorations so `{align=…}` is already hidden.
@@ -802,6 +821,7 @@ function applyLpAlignFigures(view: EditorView): void {
     if (!view.contentDOM.isConnected) return;
 
     const hits = collectLpAlignHits(view);
+    let wrapped = 0;
     for (const hit of hits) {
       if (hit.orphan) continue;
 
@@ -815,12 +835,22 @@ function applyLpAlignFigures(view: EditorView): void {
         // Prefer markdown destination (already scanned) so LP widgets keep a loadable src.
         const preferred = hit.url && /^https?:\/\//i.test(hit.url) ? hit.url : undefined;
         wrapImageInFigure(img, hit.align, preferred ? sanitizeImageDestination(preferred) : undefined);
+        armImageMeasure(view, img);
+        wrapped += 1;
       }
     }
 
     // Aggressive fallback: any leftover `{align=…}` text nodes under contentDOM
     // (e.g. another plugin re-materialized source) → hide via CSS class on parent.
     hideResidualAlignText(view.contentDOM);
+
+    if (wrapped > 0) {
+      try {
+        view.requestMeasure();
+      } catch {
+        /* ignore */
+      }
+    }
   } catch {
     /* never break CM update / scroll */
   }

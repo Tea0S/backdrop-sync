@@ -4,6 +4,8 @@ export interface SyncWorldSelection {
   name?: string;
   syncWiki: boolean;
   syncTimeline: boolean;
+  /** When true, Pull also downloads the offline map into `{vaultRoot}/{slug}/map/`. */
+  syncMap?: boolean;
 }
 
 /** Categories / tags / lanes / eras / pins / regions cached from the last successful pull for a world. */
@@ -39,9 +41,17 @@ export interface BackdropSettings {
   pullOnStartup: boolean;
   /** path -> content hash after last successful pull/publish */
   contentHashes: Record<string, string>;
+  /**
+   * path -> body-only hash after last successful pull/publish.
+   * Survives Obsidian frontmatter rewrites so pull can tell “YAML only” from a real edit.
+   */
+  contentBodyHashes: Record<string, string>;
   /** Pull pack metadata keyed by world slug (categories, tags, lanes, eras). */
   worldCatalogs: Record<string, WorldCatalogMeta>;
-  /** Vault paths with a real dual-edit (local changes and a newer remote). */
+  /**
+   * Vault paths marked as dual-edit during pull.
+   * With remote-wins pull, this list is mostly legacy / publish 409 UX.
+   */
   conflictPaths: string[];
   /** Last world slug used for pull or new-note create (modal preselect). */
   lastWorldSlug: string;
@@ -56,6 +66,7 @@ export const DEFAULT_SETTINGS: BackdropSettings = {
   syncWorldsConfigured: false,
   pullOnStartup: false,
   contentHashes: {},
+  contentBodyHashes: {},
   worldCatalogs: {},
   conflictPaths: [],
   lastWorldSlug: "",

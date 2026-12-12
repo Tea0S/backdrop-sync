@@ -27,7 +27,12 @@ import {
   type SyncBadgeState,
 } from "./sync";
 import type { BackdropSettings, WorldCatalogMeta } from "./types";
-import { contentMatchesStoredHash, hashNoteForSync, notesSemanticallyEqual } from "./syncState";
+import {
+  contentMatchesStoredHash,
+  hashNoteBodyForSync,
+  hashNoteForSync,
+  notesSemanticallyEqual,
+} from "./syncState";
 import type { WikiLinkEntry, WikiSlugIndex } from "./wikiLinks";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"]);
@@ -734,7 +739,10 @@ export class ArticlePropertiesModal extends Modal {
     const wasClean = contentMatchesStoredHash(latest, prevHash);
     await this.app.vault.modify(this.file, next);
     if (wasClean && notesSemanticallyEqual(latest, next)) {
-      this.settings.contentHashes[normalizePath(this.file.path)] = hashNoteForSync(next);
+      const p = normalizePath(this.file.path);
+      this.settings.contentHashes[p] = hashNoteForSync(next);
+      if (!this.settings.contentBodyHashes) this.settings.contentBodyHashes = {};
+      this.settings.contentBodyHashes[p] = hashNoteBodyForSync(next);
       await this.saveSettings();
     }
     new Notice("BackDrop: properties saved.");

@@ -17,14 +17,24 @@ import {
   safePathSegment,
 } from "./frontmatter";
 import {
+  bodyMatchesStoredHash,
   contentMatchesStoredHash,
   decidePullAction,
+  hashNoteBodyForSync,
   hashNoteForSync,
+  localUnchangedSinceSync,
+  noteBodyFingerprint,
   remoteIsNewer,
+  SYNC_WRITE_SETTLE_MS,
   type PullDecision,
 } from "./syncState";
 import type { BackdropSettings, PullPack, SyncBadgeState, WorldCatalogMeta } from "./types";
 import { normalizeWikiBodyForVault } from "./markdown";
+import { downloadMapPackToVault } from "./mapDownload";
+import {
+  applyMapPinThumbnailsToWikiNotes,
+  resolveThumbnailUrlForPublish,
+} from "./wikiPinThumbnails";
 import { resolvePullTargets } from "./syncSelection";
 import {
   WikiSlugIndex,
@@ -242,8 +252,10 @@ export function clearConflictPath(settings: BackdropSettings, path: string): voi
 }
 
 /**
- * Drop conflict flags that only exist because synced_at lagged updated_at by ms
- * after a successful sync (false dual-edit). Real conflicts stay when remote is newer.
+ * Drop stale conflict flags:
+ * - synced_at not behind updated_at (false dual-edit stamp lag)
+ * - body still matches last sync baseline (Obsidian YAML rewrite only)
+ * - pull would prefer remote / skip anyway (remote-wins policy)
  */
 export async function healSpuriousConflicts(
   app: App,
@@ -263,9 +275,12 @@ export async function healSpuriousConflicts(
     const { data } = splitFrontmatter(content);
     const localSynced = String(data.backdrop_synced_at || "");
     const remoteUpdated = String(data.backdrop_updated_at || "");
+    const bodyClean = bodyMatchesStoredHash(content, settings.contentBodyHashes?.[path]);
+    const hashClean = contentMatchesStoredHash(content, settings.contentHashes?.[path]);
     // Without a live pull we only know last-known remote stamp in FM.
     // If that stamp isn't meaningfully newer than synced_at, this isn't a real conflict.
-    if (!remoteIsNewer(localSynced, remoteUpdated)) {
+    // Body/hash clean also means the next pull would overwrite or skip — clear the badge.
+    if (!remoteIsNewer(localSynced, remoteUpdated) || bodyClean || hashClean) {
       clearConflictPath(settings, path);
       cleared += 1;
     }
@@ -339,6 +354,8 @@ export interface PullOptions {
   syncWiki?: boolean;
   /** Pull timeline events for this world (default true). */
   syncTimeline?: boolean;
+  /** Download offline map pack into the vault (default false). */
+  syncMap?: boolean;
   /** Invoked from the pull Notice “Review conflicts” button. */
   onReviewConflicts?: (paths: string[]) => void;
 }
@@ -352,6 +369,8 @@ export interface SyncStats {
   conflicts: string[];
   articleStatusCounts: Record<string, number>;
   eventStatusCounts: Record<string, number>;
+  /** Worlds where a map pack was written into the vault. */
+  mapsDownloaded: number;
 }
 
 function ensureFolderPath(app: App, folderPath: string): Promise<void> {
@@ -368,8 +387,86 @@ function ensureFolderPath(app: App, folderPath: string): Promise<void> {
   })();
 }
 
+/** In-memory body at last write (also persisted via contentBodyHashes). */
+const settleBaseline = new Map<string, { bodyFp: string; at: number }>();
+
 function rememberSyncedHash(settings: BackdropSettings, path: string, content: string): void {
-  settings.contentHashes[normalizePath(path)] = hashNoteForSync(content);
+  const norm = normalizePath(path);
+  if (!settings.contentHashes) settings.contentHashes = {};
+  if (!settings.contentBodyHashes) settings.contentBodyHashes = {};
+  settings.contentHashes[norm] = hashNoteForSync(content);
+  settings.contentBodyHashes[norm] = hashNoteBodyForSync(content);
+  settleBaseline.set(norm, { bodyFp: noteBodyFingerprint(content), at: Date.now() });
+}
+
+function moveSyncedHashes(
+  settings: BackdropSettings,
+  oldPath: string,
+  newPath: string
+): boolean {
+  let moved = false;
+  const hash = settings.contentHashes?.[oldPath];
+  if (hash) {
+    delete settings.contentHashes[oldPath];
+    settings.contentHashes[newPath] = hash;
+    moved = true;
+  }
+  const bodyHash = settings.contentBodyHashes?.[oldPath];
+  if (bodyHash) {
+    delete settings.contentBodyHashes[oldPath];
+    settings.contentBodyHashes[newPath] = bodyHash;
+    moved = true;
+  }
+  const base = settleBaseline.get(oldPath);
+  if (base) {
+    settleBaseline.delete(oldPath);
+    settleBaseline.set(newPath, base);
+  }
+  return moved;
+}
+
+/**
+ * Obsidian often rewrites frontmatter after our save. If the body still matches
+ * the last sync baseline (persisted or in-memory settle window), adopt the new
+ * file hash so pull does not treat YAML noise as a local edit.
+ * Returns true when the stored hash changed.
+ */
+export function adoptSettledVaultRewrite(
+  settings: BackdropSettings,
+  path: string,
+  content: string
+): boolean {
+  const norm = normalizePath(path);
+  if (!settings.contentHashes) settings.contentHashes = {};
+  if (!settings.contentBodyHashes) settings.contentBodyHashes = {};
+
+  const bodyFp = noteBodyFingerprint(content);
+  const bodyHash = hashNoteBodyForSync(content);
+  const persistedBody = settings.contentBodyHashes[norm];
+  const mem = settleBaseline.get(norm);
+
+  const bodyUnchanged =
+    (persistedBody != null && persistedBody === bodyHash) ||
+    (mem != null &&
+      Date.now() - mem.at <= SYNC_WRITE_SETTLE_MS &&
+      mem.bodyFp === bodyFp);
+
+  if (!bodyUnchanged) {
+    if (mem && Date.now() - mem.at > SYNC_WRITE_SETTLE_MS) settleBaseline.delete(norm);
+    return false;
+  }
+
+  const next = hashNoteForSync(content);
+  let changed = false;
+  if (settings.contentHashes[norm] !== next) {
+    settings.contentHashes[norm] = next;
+    changed = true;
+  }
+  if (settings.contentBodyHashes[norm] !== bodyHash) {
+    settings.contentBodyHashes[norm] = bodyHash;
+    changed = true;
+  }
+  return changed;
 }
 
 async function writeNote(
@@ -403,6 +500,10 @@ export async function fileIsDirty(app: App, file: TFile, settings: BackdropSetti
   const path = normalizePath(file.path);
   const prev = settings.contentHashes[path];
   if (contentMatchesStoredHash(content, prev)) return false;
+  const { data } = splitFrontmatter(content);
+  if (localUnchangedSinceSync(file.stat?.mtime, String(data.backdrop_synced_at || ""))) {
+    return false;
+  }
   if (prev) return true;
   // No baseline: unpublished notes belong in the push list; published notes
   // without a hash are treated dirty until the next successful pull rehashes them.
@@ -457,9 +558,11 @@ async function applyPullDecisionToExisting(opts: {
   const decision: PullDecision = decidePullAction({
     localContent: current,
     storedHash: settings.contentHashes[path],
+    storedBodyHash: settings.contentBodyHashes?.[path],
     localSyncedAt: String(data.backdrop_synced_at || ""),
     remoteUpdatedAt,
     remoteContent: buildNoteFile(remoteFm, vaultBody),
+    localMtimeMs: file.stat?.mtime,
   });
 
   const maybeMergeDiscord = async () => {
@@ -473,6 +576,7 @@ async function applyPullDecisionToExisting(opts: {
   }
 
   if (decision.action === "conflict") {
+    // Legacy path — decidePullAction prefers remote overwrite when remote is newer.
     stats.skippedDirty += 1;
     stats.conflicts.push(path);
     addConflictPath(settings, path);
@@ -580,10 +684,7 @@ async function resolveNoteFile(
   const folder = expectedNorm.includes("/") ? expectedNorm.slice(0, expectedNorm.lastIndexOf("/")) : "";
   if (folder) await ensureFolderPath(app, folder);
   await app.fileManager.renameFile(found, expectedNorm);
-  const hash = settings.contentHashes[oldNorm];
-  if (hash) {
-    delete settings.contentHashes[oldNorm];
-    settings.contentHashes[expectedNorm] = hash;
+  if (moveSyncedHashes(settings, oldNorm, expectedNorm)) {
     await saveSettings();
   }
   if (match.id) index.byId.set(match.id, found);
@@ -791,6 +892,41 @@ export async function pullWorld(
   options: PullOptions = { mode: "full" },
   slugIndex?: WikiSlugIndex
 ): Promise<SyncStats> {
+  const mode = options.mode;
+  const forcePath = options.currentPath ? normalizePath(options.currentPath) : "";
+  // force-current always pulls the matching note type; otherwise honor facet toggles.
+  const syncWiki = mode === "force-current" ? true : options.syncWiki !== false;
+  const syncTimeline = mode === "force-current" ? true : options.syncTimeline !== false;
+  const syncMap = mode === "force-current" ? false : options.syncMap === true;
+
+  const emptyStats = (): SyncStats => ({
+    created: 0,
+    updated: 0,
+    skippedDirty: 0,
+    skippedUnchanged: 0,
+    skippedExisting: 0,
+    conflicts: [],
+    articleStatusCounts: {},
+    eventStatusCounts: {},
+    mapsDownloaded: 0,
+  });
+
+  // Map-only: skip wiki/timeline pull API (needs wiki or timeline access).
+  if (syncMap && !syncWiki && !syncTimeline && mode !== "force-current") {
+    const stats = emptyStats();
+    try {
+      await downloadMapPackToVault(app, client, settings.vaultRoot, worldSlug, {
+        quiet: true,
+      });
+      stats.mapsDownloaded = 1;
+      if (!settings.lastWorldSlug) settings.lastWorldSlug = worldSlug;
+      await saveSettings();
+    } catch (e) {
+      noticeError(e, `Map ${worldSlug}`);
+    }
+    return stats;
+  }
+
   const pack = await client.pull(worldSlug);
   cacheWorldCatalog(settings, worldSlug, pack);
   await saveSettings();
@@ -800,19 +936,9 @@ export async function pullWorld(
   const articleTitleById = new Map(
     (pack.articles || []).map((a) => [a.id, a.title] as const)
   );
-  const mode = options.mode;
-  const forcePath = options.currentPath ? normalizePath(options.currentPath) : "";
-  // force-current always pulls the matching note type; otherwise honor facet toggles.
-  const syncWiki = mode === "force-current" ? true : options.syncWiki !== false;
-  const syncTimeline = mode === "force-current" ? true : options.syncTimeline !== false;
 
   const stats: SyncStats = {
-    created: 0,
-    updated: 0,
-    skippedDirty: 0,
-    skippedUnchanged: 0,
-    skippedExisting: 0,
-    conflicts: [],
+    ...emptyStats(),
     articleStatusCounts: syncWiki ? countByStatus(pack.articles || []) : {},
     eventStatusCounts: syncTimeline ? countByStatus(pack.events || []) : {},
   };
@@ -936,14 +1062,10 @@ export async function pullWorld(
         const folder = expectedPath.includes("/") ? expectedPath.slice(0, expectedPath.lastIndexOf("/")) : "";
         if (folder) await ensureFolderPath(app, folder);
         await app.fileManager.renameFile(cur, expectedNorm);
-        const hash = settings.contentHashes[forcePath];
-        if (hash) {
-          delete settings.contentHashes[forcePath];
-          settings.contentHashes[expectedNorm] = hash;
-          clearConflictPath(settings, forcePath);
-          clearConflictPath(settings, expectedNorm);
-          await saveSettings();
-        }
+        moveSyncedHashes(settings, forcePath, expectedNorm);
+        clearConflictPath(settings, forcePath);
+        clearConflictPath(settings, expectedNorm);
+        await saveSettings();
       }
     }
   }
@@ -1035,15 +1157,30 @@ export async function pullWorld(
         const folder = expectedPath.includes("/") ? expectedPath.slice(0, expectedPath.lastIndexOf("/")) : "";
         if (folder) await ensureFolderPath(app, folder);
         await app.fileManager.renameFile(cur, expectedNorm);
-        const hash = settings.contentHashes[forcePath];
-        if (hash) {
-          delete settings.contentHashes[forcePath];
-          settings.contentHashes[expectedNorm] = hash;
-          clearConflictPath(settings, forcePath);
-          clearConflictPath(settings, expectedNorm);
-          await saveSettings();
-        }
+        moveSyncedHashes(settings, forcePath, expectedNorm);
+        clearConflictPath(settings, forcePath);
+        clearConflictPath(settings, expectedNorm);
+        await saveSettings();
       }
+    }
+  }
+
+  if (syncMap) {
+    try {
+      await downloadMapPackToVault(app, client, settings.vaultRoot, worldSlug, {
+        quiet: true,
+      });
+      stats.mapsDownloaded = 1;
+      if (!settings.lastWorldSlug) settings.lastWorldSlug = worldSlug;
+    } catch (e) {
+      noticeError(e, `Map ${worldSlug}`);
+    }
+  } else if (syncWiki) {
+    // Map already in vault: still copy pin hover images onto wiki covers.
+    try {
+      await applyMapPinThumbnailsToWikiNotes(app, settings.vaultRoot, worldSlug);
+    } catch {
+      /* optional */
     }
   }
 
@@ -1096,6 +1233,7 @@ export async function pullAll(
   let dirty = 0;
   let skippedExisting = 0;
   let skippedUnchanged = 0;
+  let mapsDownloaded = 0;
   const conflicts: string[] = [];
   const articleStatusCounts: Record<string, number> = {};
   const eventStatusCounts: Record<string, number> = {};
@@ -1115,6 +1253,7 @@ export async function pullAll(
             ...options,
             syncWiki: target.syncWiki,
             syncTimeline: target.syncTimeline,
+            syncMap: Boolean(target.syncMap),
           },
           slugIndex
         );
@@ -1123,6 +1262,7 @@ export async function pullAll(
         dirty += stats.skippedDirty;
         skippedExisting += stats.skippedExisting;
         skippedUnchanged += stats.skippedUnchanged;
+        mapsDownloaded += stats.mapsDownloaded || 0;
         conflicts.push(...stats.conflicts);
         for (const [k, n] of Object.entries(stats.articleStatusCounts || {})) {
           articleStatusCounts[k] = (articleStatusCounts[k] || 0) + n;
@@ -1146,6 +1286,7 @@ export async function pullAll(
     new Notice(
       `BackDrop startup pull: ${created} created` +
         (skippedExisting ? `, ${skippedExisting} existing skipped` : "") +
+        (mapsDownloaded ? `, ${mapsDownloaded} map${mapsDownloaded === 1 ? "" : "s"}` : "") +
         (wikiStatus ? ` · wiki ${wikiStatus}` : "")
     );
   } else {
@@ -1154,6 +1295,9 @@ export async function pullAll(
       `BackDrop pull: ${created} created, ${updated} updated` +
         (skippedUnchanged ? `, ${skippedUnchanged} already in sync` : "") +
         (dirty ? `, ${dirty} skipped (local edits kept)` : "") +
+        (mapsDownloaded
+          ? `, ${mapsDownloaded} map${mapsDownloaded === 1 ? "" : "s"} downloaded`
+          : "") +
         (conflictN
           ? ` · ${conflictN} conflict${conflictN === 1 ? "" : "s"} — open Review sync conflicts`
           : "") +
@@ -1333,7 +1477,21 @@ export async function publishFile(
     // still works if production ignores the `force` flag (older API builds).
     if (!force && ifUpdated) payload.if_updated_at = ifUpdated;
     if ("thumbnail_url" in data) {
-      payload.thumbnail_url = data.thumbnail_url ? String(data.thumbnail_url) : null;
+      const rawThumb = data.thumbnail_url ? String(data.thumbnail_url).trim() : "";
+      if (!rawThumb) {
+        payload.thumbnail_url = null;
+      } else if (/^https:\/\//i.test(rawThumb)) {
+        payload.thumbnail_url = rawThumb;
+      } else {
+        // Vault path (map media / local file) → HTTPS for pin hover / wiki cover.
+        payload.thumbnail_url = await resolveThumbnailUrlForPublish(
+          app,
+          client,
+          settings.vaultRoot,
+          worldSlug,
+          rawThumb
+        );
+      }
     }
     if ("parent_article_id" in data) {
       const pid = data.parent_article_id;
@@ -1423,6 +1581,17 @@ export async function publishFile(
         if (id != null && String(id) === String(parentId)) parentTitle = e.title;
       });
     }
+    const publishedSource = String(article.source || data.backdrop_source || "manual");
+    const priorThumb = String(data.thumbnail_url || "").trim();
+    const publishedThumb = String(article.thumbnail_url || "").trim();
+    // Keep vault map-media paths on pin notes so offline banners still resolve.
+    const keepLocalThumb =
+      publishedSource === "pin" &&
+      priorThumb &&
+      !/^https?:\/\//i.test(priorThumb) &&
+      app.vault.getAbstractFileByPath(normalizePath(priorThumb.replace(/^\/+/, ""))) instanceof
+        TFile;
+
     const fm: Record<string, unknown> = {
       ...data,
       backdrop_type: "wiki",
@@ -1432,9 +1601,9 @@ export async function publishFile(
       title: article.title,
       category: article.category_slug || data.category,
       status: normalizePublishStatusForType("wiki", article.status ?? data.status),
-      backdrop_source: article.source || String(data.backdrop_source || "manual"),
+      backdrop_source: publishedSource,
       discord_sync_enabled:
-        article.source === "pin"
+        publishedSource === "pin"
           ? false
           : Boolean(
               article.discord_sync_enabled ??
@@ -1443,7 +1612,7 @@ export async function publishFile(
                   : false)
             ),
       summary: article.summary || "",
-      thumbnail_url: article.thumbnail_url || "",
+      thumbnail_url: keepLocalThumb ? priorThumb : publishedThumb,
       characters: charNames,
       location_pin_ids: Array.isArray(article.location_pin_ids)
         ? article.location_pin_ids

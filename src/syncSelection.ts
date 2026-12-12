@@ -5,10 +5,14 @@ import type {
   SyncWorldSelection,
 } from "./types";
 
+function syncMapOn(w: Pick<SyncWorldSelection, "syncMap">): boolean {
+  return Boolean(w.syncMap);
+}
+
 /** Derive compatibility worldSlugs string from structured selection. */
 export function deriveWorldSlugs(syncWorlds: SyncWorldSelection[]): string {
   return syncWorlds
-    .filter((w) => w.syncWiki || w.syncTimeline)
+    .filter((w) => w.syncWiki || w.syncTimeline || syncMapOn(w))
     .map((w) => w.slug)
     .join(", ");
 }
@@ -31,6 +35,7 @@ export function migrateSyncWorldsFromSlugs(settings: BackdropSettings): boolean 
     slug,
     syncWiki: true,
     syncTimeline: true,
+    syncMap: false,
   }));
   settings.syncWorldsConfigured = true;
   return true;
@@ -40,13 +45,14 @@ export function migrateSyncWorldsFromSlugs(settings: BackdropSettings): boolean 
 export function selectionForWorld(
   settings: BackdropSettings,
   world: ObsidianWorldSummary
-): { syncWiki: boolean; syncTimeline: boolean } {
+): { syncWiki: boolean; syncTimeline: boolean; syncMap: boolean } {
   const entry = settings.syncWorlds.find((s) => s.slug === world.slug);
   // Prefer stored syncWorlds whenever present (refresh merges discoveries here).
   if (entry || settings.syncWorldsConfigured) {
     return {
       syncWiki: Boolean(entry?.syncWiki) && world.can_edit_wiki,
       syncTimeline: Boolean(entry?.syncTimeline) && world.can_edit_timeline,
+      syncMap: Boolean(entry?.syncMap),
     };
   }
   const legacy = parseWorldSlugs(settings.worldSlugs);
@@ -55,11 +61,13 @@ export function selectionForWorld(
     return {
       syncWiki: included && world.can_edit_wiki,
       syncTimeline: included && world.can_edit_timeline,
+      syncMap: false,
     };
   }
   return {
     syncWiki: world.can_edit_wiki,
     syncTimeline: world.can_edit_timeline,
+    syncMap: false,
   };
 }
 
@@ -70,15 +78,17 @@ export type ResolvePullTargetsResult =
 /**
  * Resolve which worlds/facets to pull.
  * - Explicit selection (configured): only listed worlds with a facet on
- * - Else legacy worldSlugs: those slugs, both facets
- * - Else: all API worlds with editable facets
+ * - Else legacy worldSlugs: those slugs, wiki+timeline (map off)
+ * - Else: all API worlds with editable wiki/timeline facets
  */
 export function resolvePullTargets(
   settings: BackdropSettings,
   apiWorlds: ObsidianWorldSummary[]
 ): ResolvePullTargetsResult {
   if (settings.syncWorldsConfigured) {
-    const targets = (settings.syncWorlds || []).filter((w) => w.syncWiki || w.syncTimeline);
+    const targets = (settings.syncWorlds || []).filter(
+      (w) => w.syncWiki || w.syncTimeline || syncMapOn(w)
+    );
     if (!targets.length) return { ok: false, reason: "none-selected" };
     return { ok: true, targets };
   }
@@ -91,6 +101,7 @@ export function resolvePullTargets(
         slug,
         syncWiki: true,
         syncTimeline: true,
+        syncMap: false,
       })),
     };
   }
@@ -102,8 +113,9 @@ export function resolvePullTargets(
       slug: w.slug,
       syncWiki: Boolean(w.can_edit_wiki),
       syncTimeline: Boolean(w.can_edit_timeline),
+      syncMap: false,
     }))
-    .filter((t) => t.syncWiki || t.syncTimeline);
+    .filter((t) => t.syncWiki || t.syncTimeline || syncMapOn(t));
 
   if (!targets.length) return { ok: false, reason: "no-worlds" };
   return { ok: true, targets };
@@ -113,17 +125,18 @@ export function resolvePullTargets(
 export function applyWorldChecklist(
   settings: BackdropSettings,
   worlds: ObsidianWorldSummary[],
-  state: Record<string, { syncWiki: boolean; syncTimeline: boolean }>
+  state: Record<string, { syncWiki: boolean; syncTimeline: boolean; syncMap: boolean }>
 ): void {
   settings.syncWorldsConfigured = true;
   // Keep disabled worlds so a later refresh does not treat them as "new" and re-enable them.
   settings.syncWorlds = worlds.map((w) => {
-    const row = state[w.slug] || { syncWiki: false, syncTimeline: false };
+    const row = state[w.slug] || { syncWiki: false, syncTimeline: false, syncMap: false };
     return {
       slug: w.slug,
       name: w.name,
       syncWiki: Boolean(row.syncWiki) && w.can_edit_wiki,
       syncTimeline: Boolean(row.syncTimeline) && w.can_edit_timeline,
+      syncMap: Boolean(row.syncMap),
     };
   });
   settings.worldSlugs = deriveWorldSlugs(settings.syncWorlds);
@@ -131,7 +144,7 @@ export function applyWorldChecklist(
 
 /**
  * Merge API worlds into syncWorlds (shared source for settings checklist + create modals).
- * Newly discovered worlds get editable facets enabled; existing toggles are preserved.
+ * Newly discovered worlds get editable wiki/timeline enabled; Map stays off until opted in.
  * Returns true if settings were mutated.
  */
 export function mergeDiscoveredWorlds(
@@ -153,12 +166,18 @@ export function mergeDiscoveredWorlds(
         name: w.name,
         syncWiki: Boolean(w.can_edit_wiki),
         syncTimeline: Boolean(w.can_edit_timeline),
+        syncMap: false,
       });
       changed = true;
       continue;
     }
     if (w.name && existing.name !== w.name) {
       existing.name = w.name;
+      bySlug.set(w.slug, existing);
+      changed = true;
+    }
+    if (existing.syncMap === undefined) {
+      existing.syncMap = false;
       bySlug.set(w.slug, existing);
       changed = true;
     }
@@ -176,7 +195,8 @@ export function mergeDiscoveredWorlds(
         p.slug !== w.slug ||
         p.name !== w.name ||
         p.syncWiki !== w.syncWiki ||
-        p.syncTimeline !== w.syncTimeline
+        p.syncTimeline !== w.syncTimeline ||
+        Boolean(p.syncMap) !== Boolean(w.syncMap)
       );
     })
   ) {
@@ -197,6 +217,7 @@ export type SyncedWorldOption = {
   name: string;
   syncWiki: boolean;
   syncTimeline: boolean;
+  syncMap: boolean;
 };
 
 function worldNameLookup(settings: BackdropSettings): Map<string, string> {
@@ -218,25 +239,37 @@ function worldNameLookup(settings: BackdropSettings): Map<string, string> {
  */
 export function listSyncedWorlds(
   settings: BackdropSettings,
-  facet?: "wiki" | "timeline"
+  facet?: "wiki" | "timeline" | "map"
 ): SyncedWorldOption[] {
   const names = worldNameLookup(settings);
-  let rows: Array<{ slug: string; name?: string; syncWiki: boolean; syncTimeline: boolean }>;
+  let rows: Array<{
+    slug: string;
+    name?: string;
+    syncWiki: boolean;
+    syncTimeline: boolean;
+    syncMap?: boolean;
+  }>;
 
-  const fromSyncWorlds = (settings.syncWorlds || []).filter((w) => w.syncWiki || w.syncTimeline);
+  const fromSyncWorlds = (settings.syncWorlds || []).filter(
+    (w) => w.syncWiki || w.syncTimeline || syncMapOn(w)
+  );
   if (settings.syncWorldsConfigured || fromSyncWorlds.length) {
-    // Prefer structured syncWorlds whenever refresh/checklist has populated it —
-    // including before the user locks an explicit pull list (configured flag).
     rows = fromSyncWorlds;
   } else {
     const legacy = parseWorldSlugs(settings.worldSlugs);
     if (legacy.length) {
-      rows = legacy.map((slug) => ({ slug, syncWiki: true, syncTimeline: true }));
+      rows = legacy.map((slug) => ({
+        slug,
+        syncWiki: true,
+        syncTimeline: true,
+        syncMap: false,
+      }));
     } else {
       rows = Object.keys(settings.worldCatalogs || {}).map((slug) => ({
         slug,
         syncWiki: true,
         syncTimeline: true,
+        syncMap: false,
       }));
     }
   }
@@ -246,10 +279,12 @@ export function listSyncedWorlds(
     name: String(w.name || names.get(w.slug) || "").trim(),
     syncWiki: w.syncWiki,
     syncTimeline: w.syncTimeline,
+    syncMap: Boolean(w.syncMap),
   }));
 
   if (facet === "wiki") return options.filter((w) => w.syncWiki);
   if (facet === "timeline") return options.filter((w) => w.syncTimeline);
+  if (facet === "map") return options.filter((w) => w.syncMap);
   return options;
 }
 

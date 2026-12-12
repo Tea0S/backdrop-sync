@@ -55,15 +55,38 @@ Pulls respect the worlds checklist (wiki / timeline facets). If you turn every w
 | Action | Behavior |
 |--------|----------|
 | **Pull on startup** | Creates missing notes only; never overwrites existing files |
-| **Pull updates** (command / ribbon) | Creates missing notes; fast-forwards notes that match the last sync (or match remote). **Conflict** only when you edited a note locally *and* BackDrop changed it too. Unmodified notes are never flagged. |
+| **Pull updates** (command / ribbon) | Creates missing notes; fast-forwards when the vault matches the last sync (or only Obsidian rewrote YAML). **BackDrop is source of truth when remote is newer** — including dual-edits (no conflict badge on pull; remote overwrites). Local-only drafts (remote unchanged) stay in the vault until you push. Bodies that still match are never treated as conflicts. |
 | **Pull current note** / Resolve → Take remote | Overwrites that note from the server (explicit) |
 
 Publish / Sync pushes selected notes to the API and **preserves (or overrides) frontmatter `status`** (`draft` / `unlisted` / `published`). Missing status defaults to `draft`. Sync does **not** mean “set published”.
+
+## Offline map
+
+Enable **Map** next to a world in Settings → BackDrop → Worlds to sync. Then **Pull updates** downloads layers and pins into the vault file tree:
+
+```
+{vaultRoot}/{world}/map/Map.md      # guide + embed
+{vaultRoot}/{world}/map/pack.json
+{vaultRoot}/{world}/map/media/…
+```
+
+**Open map** (ribbon / command) opens the viewer; it will download once if Map has not been pulled yet. **Refresh map from BackDrop** forces a fresh download.
+
+Map is **off by default** (larger download). Restore a vault backup onto the live world on the **website** (World Builder → Access → Obsidian map pack).
+
+Embed anywhere:
+
+````markdown
+```backdrop-map
+world: my-world-slug
+```
+````
 
 ## Commands
 
 - **Pull updates** / **Pull current note**
 - **Sync current note** / **Force sync current note** / **Sync all pending** (all open the Sync panel)
+- **Open map** / **Refresh map from BackDrop**
 - **New wiki article** / **New timeline event**
 - **Insert image** / **Insert audio** / **Wrap selection as spoiler** / **Insert timeline embed stub** / **Insert wikilink**
 - **Article properties** / **Resolve sync…** / **Review sync conflicts**
@@ -80,7 +103,7 @@ BackDrop uses a single-line attribute after the image markdown (keep it on the s
 
 **Insert aligned image** always writes that one-line form. Reading view and Live Preview wrap the image in a floated `figure.bd-lore-figure--{align}` (metrics match backdrop.quest: left/right `max-width: min(50%, 22rem)`, same margins, `clear: both`, img fills the float box; center is block-centered) and hide the `{align=…}` text. Sync collapses a split `{align=…}` back onto the image line.
 
-**Live Preview limits:** LP floats the CodeMirror line that holds the image (width-capped like the site figure). Wrap-around is usually close to Reading view; blank CM lines or editing the `{align=…}` token can still look slightly different. Prefer Reading view when checking final layout.
+**Live Preview limits:** LP does **not** float CodeMirror lines (that broke click/selection hit-testing on long synced articles). Left/right images stay width-capped and flush to the side as in-flow blocks; text starts below rather than wrapping beside. Prefer Reading view when checking final float wrap layout.
 
 ## Video embeds and tables
 
